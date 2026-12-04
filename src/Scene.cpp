@@ -284,6 +284,7 @@ void Scene::SetMode(CamMode mode) {
       (cam_mode == SCREEN_SAVER && mode == INTRO)) {
   } else {
     timer = 0;
+    morph_time = 0.0f;
     intro_needs_snap = true;
   }
   cam_mode = mode;
@@ -578,9 +579,7 @@ void Scene::UpdateMarble(float dx, float dy) {
 
   //Update animated fractals
   if (!disable_motion) {
-    frac_params[1] = level_copy.params[1] + level_copy.anim_1 * std::sin(timer * 0.015f);
-    frac_params[2] = level_copy.params[2] + level_copy.anim_2 * std::sin(timer * 0.015f);
-    frac_params[4] = level_copy.params[4] + level_copy.anim_3 * std::sin(timer * 0.015f);
+    frac_params = FracParamsAt(morph_time);
   }
   frac_params_smooth = frac_params;
 
@@ -776,6 +775,7 @@ void Scene::UpdateDeOrbit(float dx, float dy, float dz, int iters) {
     cam_mode = MARBLE;
     cam_pos = cam_pos_smooth;
     timer = 0;
+    morph_time = 0.0f;
   }
 }
 
@@ -833,6 +833,18 @@ void Scene::UpdateNormal(float dx, float dy, float dz) {
   //Update timer
   timer += 1;
   sum_time += 1;
+  morph_time += morph_rate;
+}
+
+FractalParams Scene::FracParamsAt(float morph) const {
+  FractalParams p = frac_params;
+  if (disable_motion) {
+    return p;
+  }
+  p[1] = level_copy.params[1] + level_copy.anim_1 * std::sin(morph * 0.015f);
+  p[2] = level_copy.params[2] + level_copy.anim_2 * std::sin(morph * 0.015f);
+  p[4] = level_copy.params[4] + level_copy.anim_3 * std::sin(morph * 0.015f);
+  return p;
 }
 
 void Scene::UpdateGoal() {
@@ -963,11 +975,21 @@ void Scene::WriteRenderer(Renderer & rd)
 	vec3 dirx = vec3(cam_mat(0, 0), cam_mat(1, 0), cam_mat(2, 0));
 	vec3 diry = vec3(cam_mat(0, 1), cam_mat(1, 1), cam_mat(2, 1));
 	vec3 dirz = -vec3(cam_mat(0, 2), cam_mat(1, 2), cam_mat(2, 2));
+	float size = camera_size*level_copy.marble_rad / 0.035f;
+	if (view_override.active) {
+		//a drone camera (FPV_DRONE.md): its eye is size behind position
+		const ViewOverride &v = view_override;
+		cam_pos = vec3(v.position.x(), v.position.y(), v.position.z());
+		dirx = vec3(v.dirx.x(), v.dirx.y(), v.dirx.z());
+		diry = vec3(v.diry.x(), v.diry.y(), v.diry.z());
+		dirz = vec3(v.dirz.x(), v.dirz.y(), v.dirz.z());
+		size = v.size;
+	}
 	rd.camera.SetPosition(cam_pos);
 	rd.camera.SetDirX(dirx);
 	rd.camera.SetDirY(diry);
 	rd.camera.SetDirZ(dirz);
-	rd.camera.SetCameraSize(camera_size*level_copy.marble_rad / 0.035f);
+	rd.camera.SetCameraSize(size);
 	rd.camera.eye_separation = SETTINGS.stg.eye_separation*level_copy.marble_rad / 0.035f;
 	//write all the uniform values to the rendering pipeline
 	for (auto &shader : rd.shader_pipeline)
@@ -1036,6 +1058,23 @@ void Scene::WriteShader(ComputeShader& shader)
 	shader.setUniform("gamma_camera", gamma_camera);
 
 	shader.setUniform("time", time);
+
+	//the FPV drone (FPV_DRONE.md), far away when there is none
+	const DroneDraw &d = drone_draw;
+	const Eigen::Vector3f dp = d.visible ? d.position : Eigen::Vector3f(999.0f, 999.0f, 999.0f);
+	shader.setUniform("iDronePos", vec3(dp.x(), dp.y(), dp.z()));
+	glm::mat3 rot;
+	for (int c = 0; c < 3; c++)
+		for (int r = 0; r < 3; r++)
+			rot[c][r] = d.rotation(r, c);
+	shader.setUniform("iDroneRot", rot, false);
+	shader.setUniform("iDroneScale", d.scale);
+	shader.setUniform("iDroneMotor", vec3(d.motor.x(), d.motor.y(), d.motor.z()));
+	shader.setUniform("iDronePropRad", d.prop_radius);
+	shader.setUniform("iDroneProps", vec4(d.props[0], d.props[1], d.props[2], d.props[3]));
+	shader.setUniform("iDronePropAng", vec4(d.prop_angle[0], d.prop_angle[1], d.prop_angle[2], d.prop_angle[3]));
+	shader.setUniform("iBlast", vec4(d.blast[0], d.blast[1], d.blast[2], d.blast[3]));
+	shader.setUniform("iBlastGlow", d.blast_glow);
 }
 
 //Hard-coded to match the fractal

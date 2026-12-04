@@ -31,10 +31,19 @@
 #include <fstream>
 #include <thread>
 #include <mutex>
+#ifdef FPV_DRONE
+#include "fpv/fpv_mm.h"
+#endif
 
 #ifdef _WIN32
-#include <Windows.h>
+#include <windows.h>
 #define ERROR_MSG(x) MessageBox(nullptr, TEXT(x), TEXT("ERROR"), MB_OK);
+//On laptops with two GPUs, ask NVIDIA Optimus and AMD switchable graphics for the discrete one:
+//the ray marcher is far too heavy for an integrated GPU
+extern "C" {
+	__declspec(dllexport) DWORD NvOptimusEnablement = 1;
+	__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
 #else
 #define ERROR_MSG(x) std::cerr << x << std::endl;
 #endif
@@ -99,6 +108,11 @@ int main(int argc, char *argv[]) {
 	scene.levels.LoadScoresFromFile(configPath + "/scores.bin");
 
 	InitializeATBWindows(&smooth_fps, &target_fps);
+
+#ifdef FPV_DRONE
+	//the FPV drone (FPV_DRONE.md), once the window and its GL context exist
+	fpv_mm::Init(window, scene, rend, configPath);
+#endif
 
 	window.requestFocus();
 	UpdateAspectRatio(window.getSize().x, window.getSize().y);
@@ -196,6 +210,10 @@ int main(int argc, char *argv[]) {
 
 		while (window.pollEvent(event)) 
 		{
+#ifdef FPV_DRONE
+			//the drone's keys, and everything while libfpv's overlay (F8) is open
+			if (fpv_mm::Event(event)) continue;
+#endif
 			bool handled = overlays.TwManageEvent(&event);	
 
 			if (event.type == sf::Event::Closed) 
@@ -607,6 +625,12 @@ int main(int argc, char *argv[]) {
 			force_x += io_state.axis_value[SETTINGS.stg.control_mapping[JOYSTICK_MOVE_AXIS_X]];
 			 
 			InputRecord record = GetRecord();
+#ifdef FPV_DRONE
+			if (fpv_mm::BlocksGame())
+			{
+				force_x = force_y = 0.0f;
+			}
+#endif
 
 			if (replay)
 			{
@@ -637,6 +661,12 @@ int main(int argc, char *argv[]) {
 					mouse_delta = mouse_pos - mouse_prev_pos;
 				}
 			}
+#ifdef FPV_DRONE
+			else if (fpv_mm::OverlayOpen())
+			{
+				//libfpv's overlay draws its own cursor: the mouse stays where the player moves it
+			}
+#endif
 			else if(!TOUCH_MODE)
 			{
 				window.setMouseCursorVisible(false);
@@ -656,6 +686,15 @@ int main(int argc, char *argv[]) {
 			
 			float cam_z = mouse_wheel * SETTINGS.stg.wheel_sensitivity;
 
+#ifdef FPV_DRONE
+			//the drone is flown: the marble waits, and so does the game camera
+			if (fpv_mm::BlocksGame())
+			{
+				cam_lr = cam_ud = cam_z = 0.0f;
+				mouse_clicked = false;
+			}
+#endif
+
 			if (replay)
 			{
 				cam_lr = record.view_x;
@@ -668,6 +707,11 @@ int main(int argc, char *argv[]) {
 
 			SaveRecord(force_x, force_y, cam_lr, cam_ud, cam_z, mouse_clicked);
 		}
+
+#ifdef FPV_DRONE
+		//launches, recalls and the flight up to now
+		fpv_mm::Update(prev_s);
+#endif
 
 		bool skip_frame = false;
 		if ((lag_ms >= 1000.0f / target_fps) && SETTINGS.stg.speed_regulation) {
@@ -682,17 +726,29 @@ int main(int argc, char *argv[]) {
 			{
 				if (!(taken_screenshot && SETTINGS.stg.screenshot_preview))
 				{
+#ifdef FPV_DRONE
+					//a drone camera instead of the game's, and the drone in the scene
+					fpv_mm::BeforeRender();
+#endif
 					scene.WriteRenderer(rend);
 					rend.camera.SetAspectRatio((float)window.getSize().x / (float)window.getSize().y);
 					rend.SetOutputTexture(main_txt);
 					//Draw to the render texture
 					rend.Render();
 					window.resetGLStates();
-					//Draw render texture to main window
-					sf::Sprite sprite(main_txt);
-					sprite.setScale(float(window.getSize().x) / float(rend.variables["width"]),
-						float(window.getSize().y) / float(rend.variables["height"]));
-					window.draw(sprite);
+					bool drawn = false;
+#ifdef FPV_DRONE
+					//the FPV view: the goggles (lens, video feed and OSD)
+					drawn = fpv_mm::DrawScene(main_txt);
+#endif
+					if (!drawn)
+					{
+						//Draw render texture to main window
+						sf::Sprite sprite(main_txt);
+						sprite.setScale(float(window.getSize().x) / float(rend.variables["width"]),
+							float(window.getSize().y) / float(rend.variables["height"]));
+						window.draw(sprite);
+					}
 				}
 				else
 				{
@@ -715,8 +771,13 @@ int main(int argc, char *argv[]) {
 			}
 		}
 
+		bool hud = true;
+#ifdef FPV_DRONE
+		//no game HUD over the drone's cameras
+		hud = !fpv_mm::HidesHud();
+#endif
 		//Draw text overlays to the window
-		 if (game_mode == PLAYING) {
+		 if (game_mode == PLAYING && hud) {
 			if (scene.GetMode() == Scene::ORBIT && scene.GetMarble().x() < 998.0f) {
 				overlays.DrawLevelDesc(window, scene.level_copy.txt);
 			}
@@ -769,6 +830,10 @@ int main(int argc, char *argv[]) {
 		    	}
 			}
 
+#ifdef FPV_DRONE
+			//libfpv's overlay (F8) on top of everything
+			fpv_mm::DrawOverlay();
+#endif
 			window.display();
 
 			//If V-Sync is running higher than desired fps, slow down!
@@ -788,6 +853,9 @@ int main(int argc, char *argv[]) {
 		}
 	}
 
+#ifdef FPV_DRONE
+	fpv_mm::Shutdown();
+#endif
 	RemoveAllObjects();
 	scene.StopMusic();
 	scene.levels.SaveScoresToFile(configPath + "/scores.bin");

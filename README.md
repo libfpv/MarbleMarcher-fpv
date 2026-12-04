@@ -23,6 +23,26 @@ Web port: [https://www.shadertoy.com/view/3lKyDR](https://www.shadertoy.com/view
 
 All credit goes to [HackerPoet](https://github.com/HackerPoet) (aka [CodeParade](https://www.youtube.com/channel/UCrv269YwJzuZL3dH5PCgxUw)) for the [original game](https://github.com/HackerPoet/MarbleMarcher).
 
+## FPV drone (MarbleMarcher-fpv)
+
+This fork lets the marble launch an FPV quadcopter and fly it through the fractals. The drone runs real Betaflight firmware through [libfpv](https://github.com/hammerill/libfpv), so rates, angle mode, arming and crashes behave like a real 5" quad. Fly it with a keyboard, a gamepad or a real radio in USB joystick mode.
+
+ * Collision with the fractal exactly as it is drawn, and with the marble.
+ * The morphing levels slow down to a quarter of their speed while you fly (F8 > Fly to change it), their moving surfaces carry the drone, and the fractal can crush it as it crushes the marble.
+ * FPV, chase and line-of-sight cameras, the goggles' analog video feed and the Betaflight OSD, and the libfpv overlay (F8) for radio setup, presets, rates and the Betaflight CLI.
+ * Pilot view (F): the marble rolls again while the drone stays in the world, flown by the radio.
+
+| Action | Key |
+|---|---|
+| Launch / recall the drone, back to it after F | F7 |
+| Back to the marble, the drone left flying | F |
+| Repair and respawn | R |
+| Camera: FPV / chase / line of sight | V |
+| Recall the drone and move the marble under it | Y |
+| libfpv overlay | F8 |
+
+Build with `-DFPV_DRONE=ON` (and libfpv built next to the game). Everything else, building on Windows, Linux and macOS included, is in [FPV_DRONE.md](FPV_DRONE.md).
+
 ## Original Summary
 *Marble Marcher is a video game demo that uses a fractal physics engine and fully procedural rendering to produce beautiful and unique gameplay unlike anything you've seen before.*
 
@@ -34,6 +54,7 @@ All credit goes to [HackerPoet](https://github.com/HackerPoet) (aka [CodeParade]
 *Video Explanation: https://youtu.be/9U0XVdvQwAI*
 
 ## Table of Contents
+- [FPV drone](#fpv-drone-marblemarcher-fpv)
 - [Changes](#changes)
 - [Proposed changes](#proposed-changes)
 - [Graphics settings](#graphics-settings)

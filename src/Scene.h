@@ -88,6 +88,32 @@ public:
 
   float           marble_rad;
   Eigen::Vector3f marble_pos;
+
+  // The fractal's animation clock (game frames at morph_rate 1, the original speed). The FPV drone
+  // slows it down while it flies (FPV_DRONE.md); everything that moves with the fractal follows it.
+  float           morph_time = 0.0f;
+  float           morph_rate = 1.0f;
+  // The fractal's parameters at a morph time (the level's animation; frozen with Cheat_Motion)
+  FractalParams   FracParamsAt(float morph) const;
+
+  // The FPV drone's views: a camera instead of the game's, and the drone drawn in the scene
+  struct ViewOverride {
+    bool active = false;
+    Eigen::Vector3f position, dirx, diry, dirz; // dirz = forward
+    float size = 0.0f;                          // the near plane, game units
+  } view_override;
+  struct DroneDraw {
+    bool visible = false;
+    Eigen::Vector3f position = Eigen::Vector3f(999.0f, 999.0f, 999.0f);
+    Eigen::Matrix3f rotation = Eigen::Matrix3f::Identity(); // columns: local x, y, z in the world
+    float scale = 1.0f;                                      // game units per metre
+    Eigen::Vector3f motor = Eigen::Vector3f(0.08f, 0.0f, 0.08f); // a motor hub, metres (|x|, y, |z|)
+    float prop_radius = 0.065f;
+    Eigen::Vector4f props = Eigen::Vector4f::Zero();         // per motor: 0 still, 1 spinning, 2 gone
+    Eigen::Vector4f prop_angle = Eigen::Vector4f::Zero();
+    Eigen::Vector4f blast = Eigen::Vector4f(999.0f, 999.0f, 999.0f, 0.0f); // a fireball: centre, radius
+    float blast_glow = 0.0f;
+  } drone_draw;
   Eigen::Vector3f marble_vel;
   Eigen::Matrix3f marble_mat;
 
@@ -124,6 +150,11 @@ public:
   bool IsFreeCamera() const { return free_camera; }
   bool HasCheats() const { return enable_cheats; }
   int GetParamMod() const { return param_mod; }
+  bool IsMotionDisabled() const { return disable_motion; }
+  bool IsLevelEditor() const { return level_editor; }
+  const Eigen::Matrix4f& GetCamMat() const { return cam_mat; }
+  // the marble's up (away from the planet on planet levels)
+  Eigen::Vector3f GetMarbleUp() const { return marble_mat.col(1); }
 
   sf::Music& GetCurMusic() const;
   void StopAllMusic();

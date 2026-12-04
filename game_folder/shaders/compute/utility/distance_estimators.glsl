@@ -3,7 +3,9 @@ uniform sampler2D iTexture1;
 
 ///Original MM distance estimators
 
-float s1 = sin(iFracAng1), c1 = cos(iFracAng1), s2 = sin(iFracAng2), c2 = cos(iFracAng2);
+//The fold rotations are computed where they are used: a global initialized from uniforms is not a
+//constant expression, and some drivers (Intel on Windows) give it the uniforms' values of 0, which
+//draws a different fractal than the physics (Scene::DE) collides with.
 
 //##########################################
 //   Space folding
@@ -72,6 +74,7 @@ float de_capsule(vec4 p, float h, float r) {
 //##########################################
 float de_fractal(vec4 p)
 {
+	float s1 = sin(iFracAng1), c1 = cos(iFracAng1), s2 = sin(iFracAng2), c2 = cos(iFracAng2);
 	mat2 rmZ = mat2(c1, s1, -s1, c1);
 	mat2 rmX = mat2(c2, s2, -s2, c2);
 	for (int i = 0; i < FRACTAL_ITER; ++i) {
@@ -100,6 +103,7 @@ float de_fractal(vec4 p)
 
 vec4 col_fractal(vec4 p) 
 {
+	float s1 = sin(iFracAng1), c1 = cos(iFracAng1), s2 = sin(iFracAng2), c2 = cos(iFracAng2);
 	vec3 orbit = vec3(0.0);
 	mat2 rmZ = mat2(c1, s1, -s1, c1); 
 	mat2 rmX = mat2(c2, s2, -s2, c2);
@@ -158,12 +162,82 @@ vec4 col_flag(vec4 p)
 	}
 }
 
+//##########################################
+//   The FPV drone (FPV_DRONE.md)
+//##########################################
+//In the drone's own frame, in metres: x right, y up, forward -z. Returns the distance and the
+//colour of the closest part.
+float drone_box(vec3 p, vec3 b) {
+	vec3 a = abs(p) - b;
+	return min(max(max(a.x, a.y), a.z), 0.0) + length(max(a, 0.0));
+}
+float drone_cyl(vec3 p, float r, float h) {
+	vec2 d = abs(vec2(length(p.xz), p.y)) - vec2(r, h);
+	return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
+}
+float drone_seg(vec3 p, vec3 a, vec3 b, float r) {
+	vec3 pa = p - a, ba = b - a;
+	float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+	return length(pa - ba*h) - r;
+}
+void drone_part(inout vec4 best, float d, vec3 col) {
+	if (d < best.w) best = vec4(col, d);
+}
+vec4 drone_local(vec3 l) {
+	vec3 m = iDroneMotor;
+	vec3 q = vec3(abs(l.x), l.y, abs(l.z));
+	vec4 best = vec4(0.0, 0.0, 0.0, 1e10);
+	vec3 carbon = vec3(0.06, 0.06, 0.07);
+	//arms, the frame's plates, the flight stack
+	drone_part(best, drone_seg(q, vec3(0.0, m.y - 0.012, 0.0), vec3(m.x, m.y - 0.012, m.z), 0.007), carbon);
+	drone_part(best, drone_box(l - vec3(0.0, -0.004, 0.0), vec3(0.026, 0.011, 0.04)), vec3(0.12, 0.3, 0.12));
+	drone_part(best, drone_box(l - vec3(0.0, 0.009, 0.0), vec3(0.03, 0.002, 0.045)), carbon);
+	//the battery on top, with its strap
+	drone_part(best, drone_box(l - vec3(0.0, 0.028, 0.004), vec3(0.019, 0.016, 0.037)), vec3(0.85, 0.85, 0.8));
+	drone_part(best, drone_box(l - vec3(0.0, 0.028, 0.004), vec3(0.021, 0.0165, 0.006)), vec3(0.9, 0.35, 0.05));
+	//the camera at the front
+	drone_part(best, drone_box(l - vec3(0.0, 0.0, -0.042), vec3(0.011, 0.011, 0.01)), vec3(0.03, 0.03, 0.03));
+	//the motors
+	drone_part(best, drone_cyl(q - vec3(m.x, m.y - 0.004, m.z), 0.013, 0.011), vec3(0.55, 0.55, 0.6));
+	//the props, per quadrant (index: x > 0, + 2 if z > 0)
+	int i = (l.x > 0.0 ? 1 : 0) + (l.z > 0.0 ? 2 : 0);
+	float state = iDroneProps[i];
+	vec3 c = l - vec3(sign(l.x)*m.x, m.y + 0.011, sign(l.z)*m.z);
+	if (state > 0.5 && state < 1.5) {
+		drone_part(best, drone_cyl(c, iDronePropRad, 0.001), vec3(0.25, 0.25, 0.28));
+	} else if (state < 0.5) {
+		float a = iDronePropAng[i], ca = cos(a), sa = sin(a);
+		vec3 r = vec3(ca*c.x + sa*c.z, c.y, -sa*c.x + ca*c.z);
+		drone_part(best, drone_box(r, vec3(iDronePropRad, 0.0015, 0.007)), vec3(0.2, 0.2, 0.22));
+	}
+	drone_part(best, drone_cyl(c, 0.006, 0.004), vec3(0.55, 0.55, 0.6));
+	return best;
+}
+vec4 col_drone(vec4 p) {
+	vec3 d = p.xyz - iDronePos;
+	float reach = length(iDroneMotor.xz) + iDronePropRad + 0.05;
+	float far = length(d) / iDroneScale - reach;
+	if (far > 0.05) return vec4(0.0, 0.0, 0.0, far * iDroneScale / p.w);
+	vec3 l = vec3(dot(iDroneRot[0], d), dot(iDroneRot[1], d), dot(iDroneRot[2], d)) / iDroneScale;
+	vec4 c = drone_local(l);
+	return vec4(c.xyz, c.w * iDroneScale / p.w);
+}
+float de_drone(vec4 p) {
+	return col_drone(p).w;
+}
+float de_blast(vec4 p) {
+	if (iBlast.w <= 0.0) return 1e10;
+	return de_sphere(p - vec4(iBlast.xyz, 0), iBlast.w);
+}
+
 float de_scene(vec3 pos) 
 {
 	vec4 p = vec4(pos,1.f);
 	float d = de_fractal(p);
 	d = min(d, de_marble(p));
 	d = min(d, de_flag(p));
+	d = min(d, de_drone(p));
+	d = min(d, de_blast(p));
 	return d;
 }
 
@@ -173,6 +247,8 @@ vec4 col_scene(vec3 pos)
 	vec4 col = col_fractal(p);
 	vec4 col_f = col_flag(p);
 	if (col_f.w < col.w) { col = col_f; }
+	vec4 col_d = col_drone(p);
+	if (col_d.w < col.w) { col = col_d; }
 	vec4 col_m = col_marble(p);
 	if (col_m.w < col.w) {
 		return vec4(col_m.xyz, 1.0);
@@ -209,6 +285,23 @@ void scene_material(vec3 pos, inout vec4 color, inout vec2 pbr, inout vec3 emiss
 		}
 	}
 	
+	vec4 color_d = col_drone(p);
+	if (color_d.w < color.w)
+	{
+		color = color_d;
+		pbr = vec2(0.3, 0.45);
+		emission = vec3(0.);
+		reflection = 0;
+	}
+	float d_b = de_blast(p);
+	if (d_b < color.w)
+	{
+		color = vec4(1.0, 0.55, 0.15, d_b);
+		pbr = vec2(0.0, 1.0);
+		emission = iBlastGlow*vec3(12.0, 5.0, 1.2);
+		reflection = 0;
+	}
+
 	if (color_m.w < color.w) 
 	{ 
 		color = color_m; 

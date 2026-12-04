@@ -1,0 +1,35 @@
+// The MinGW build's resources (src/Resource.rc is UTF-16, which windres can't read): the icon,
+// and the version info that names the build (commit, dirty, branch) as libfpv's F8 > About does.
+#include <winver.h>
+#include "fpv_build_info.h"
+
+MAIN_ICON ICON "../../assets/icon.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 1,4,6,FPV_BUILD_NUMBER
+PRODUCTVERSION 1,4,6,FPV_BUILD_NUMBER
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Marble Marcher: Community Edition"
+            VALUE "FileDescription", "Marble Marcher: Community Edition, with an FPV drone (libfpv)"
+            VALUE "FileVersion", FPV_HOST_BUILD
+            VALUE "InternalName", "MarbleMarcher"
+            VALUE "LegalCopyright", "GNU GPL v2 or later"
+            VALUE "OriginalFilename", "MarbleMarcher.exe"
+            VALUE "ProductName", "MarbleMarcher-fpv"
+            VALUE "ProductVersion", FPV_HOST_BUILD
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

@@ -145,6 +145,13 @@ void ComputeShader::setUniform(std::string name, glm::vec2 X)
 	glUniform2fv(A, 1, glm::value_ptr(X));
 }
 
+void ComputeShader::setUniform(std::string name, glm::vec4 X)
+{
+	glUseProgram(ProgramID);
+	GLuint A = glGetUniformLocation(ProgramID, name.c_str());
+	glUniform4fv(A, 1, glm::value_ptr(X));
+}
+
 void ComputeShader::setUniform(int i, GLuint tid)
 {
 	glUseProgram(ProgramID);

@@ -25,7 +25,7 @@
 #include <algorithm>
 
 #ifdef _WIN32
-#include <Windows.h>
+#include <windows.h>
 #define ERROR_MSG(x) MessageBox(nullptr, TEXT(x), TEXT("ERROR"), MB_OK);
 #else
 #include <iostream>
