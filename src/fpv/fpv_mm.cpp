@@ -136,7 +136,7 @@ static uint32_t sDetonations;
 static std::string sTestArg;
 static bool sTest, sTestSit;
 static int sTestCam;
-static float sTestRate = -1.0f, sTestSecs = 20.0f, sTestTime;
+static float sTestRate = -1.0f, sTestSecs = 20.0f, sTestTime, sTestRound = 0.0f;
 static int sTestStage, sTestFrames, sTestShot;
 static FILE *sTestLog;
 static float sTestMinClear = 1e9f;
@@ -380,22 +380,74 @@ static float LevelScale() {
 	return metres_per_radius / rad;
 }
 
-static Vector3f MarbleFeet() {
-	return (sScene->marble_pos - Vector3f(0, sScene->marble_rad, 0)) * sScale;
+// Up at a point (game units or metres alike): on planet levels away from the planet's centre, the
+// origin, as the marble falls (Scene::UpdateMarble); +Y elsewhere.
+static Vector3f UpAt(const Vector3f &p) {
+	if (!sScene->level_copy.planet) return Vector3f(0, 1, 0);
+	float l = p.norm();
+	return l > 1e-6f ? Vector3f(p / l) : Vector3f(0, 1, 0);
 }
 
+static Vector3f MarbleUp() {
+	return UpAt(sScene->marble_pos);
+}
+
+// Two directions across `up`, at right angles: X and Z when up is +Y.
+static void Across(const Vector3f &up, Vector3f *a, Vector3f *b) {
+	Vector3f x = Vector3f(1, 0, 0) - up * up.x();
+	if (x.squaredNorm() < 1e-4f) x = Vector3f(0, 0, 1) - up * up.z();
+	*a = x.normalized();
+	*b = a->cross(up);
+}
+
+// The drone's gravity: the level's 9.81 m/s^2 towards the planet's centre at the drone on planet
+// levels, libfpv's default (down) elsewhere. Every tick, as the drone flies round the planet.
+static void SetGravity(const Vector3f &at) {
+	if (!sScene->level_copy.planet) {
+		fpv_world_set_gravity(nullptr);
+		return;
+	}
+	float g[3];
+	Put(g, UpAt(at) * -9.81f);
+	fpv_world_set_gravity(g);
+}
+
+static Vector3f MarbleFeet() {
+	return (sScene->marble_pos - MarbleUp() * sScene->marble_rad) * sScale;
+}
+
+// Where the game camera looks, across the marble's up
 static Vector3f LookForward() {
+	if (sScene->level_copy.planet) {
+		Vector3f up = MarbleUp();
+		const Eigen::Matrix4f &cam = sScene->GetCamMat();
+		Vector3f f = -cam.block<3, 1>(0, 2);
+		f -= up * f.dot(up);
+		if (f.squaredNorm() < 1e-6f) { // straight down: the screen's up
+			f = cam.block<3, 1>(0, 1);
+			f -= up * f.dot(up);
+		}
+		return f.squaredNorm() < 1e-6f ? up.unitOrthogonal() : Vector3f(f.normalized());
+	}
 	float a = sScene->GetCamLookX();
 	return Vector3f(-std::sin(a), 0.0f, -std::cos(a));
 }
 
-static void QuatYaw(const Vector3f &forward, float q[4]) {
-	// local forward (-Z) to the forward given, about world up
-	float a = std::atan2(-forward.x(), -forward.z());
-	q[0] = 0.0f;
-	q[1] = std::sin(a * 0.5f);
-	q[2] = 0.0f;
-	q[3] = std::cos(a * 0.5f);
+// local forward (-Z) to `forward` and local up (+Y) to `up`; a yaw about +Y when up is +Y
+static void QuatFacing(const Vector3f &forward, const Vector3f &up, float q[4]) {
+	Vector3f right = forward.cross(up);
+	if (right.squaredNorm() < 1e-8f) right = up.unitOrthogonal();
+	right.normalize();
+	Eigen::Matrix3f m;
+	m.col(0) = right;
+	m.col(1) = up;
+	m.col(2) = right.cross(up); // backward (+Z)
+	Eigen::Quaternionf r(m);
+	r.normalize();
+	q[0] = r.x();
+	q[1] = r.y();
+	q[2] = r.z();
+	q[3] = r.w();
 }
 
 static Vector3f QuatRotate(const float *q, const Vector3f &v) {
@@ -541,6 +593,7 @@ static void ParseTest() {
 	sTestSit = strstr(t, "sit") != nullptr;
 	if (const char *r = strstr(t, "rate=")) sTestRate = (float)atof(r + 5);
 	if (const char *s = strstr(t, "secs=")) sTestSecs = (float)atof(s + 5);
+	if (const char *r = strstr(t, "round=")) sTestRound = (float)atof(r + 6);
 	sTestKamikaze = strstr(t, "kamikaze") != nullptr;
 	std::string path = sConfigDir + "/fpv_test.log";
 	sTestLog = fopen(path.c_str(), "w");
@@ -673,11 +726,12 @@ static const float kDroneRoom = 0.16f; // metres around the frame's centre, whic
 // Room for the drone around a centre (metres): outside the fractal, nothing within kDroneRoom along
 // the axes and diagonals. (The distance estimate alone underestimates a lot near the fractal's
 // detail: it would find no room anywhere.)
-static bool HasRoom(const Vector3f &c) {
+static bool HasRoom(const Vector3f &c, const Vector3f &up) {
 	if (sFrac.DE(c / sScale) <= 0.0f) return false;
-	static const float k = 0.70710678f;
-	static const Vector3f dirs[] = { { 0, 1, 0 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 },
-	                                 { k, 0, k }, { k, 0, -k }, { -k, 0, k }, { -k, 0, -k } };
+	const float k = 0.70710678f;
+	Vector3f a, b;
+	Across(up, &a, &b);
+	const Vector3f dirs[] = { up, a, -a, b, -b, (a + b) * k, (a - b) * k, (b - a) * k, -(a + b) * k };
 	for (const Vector3f &d : dirs) {
 		float t = Trace(c, d, kDroneRoom, nullptr, nullptr, false);
 		if (t >= 0.0f) return false;
@@ -685,28 +739,30 @@ static bool HasRoom(const Vector3f &c) {
 	return true;
 }
 
-static bool SpawnAt(const Vector3f &at, float feetY, Vector3f *out) {
+// Heights are along `up` (the marble's: away from the planet's centre on planet levels).
+static bool SpawnAt(const Vector3f &at, const Vector3f &feet, const Vector3f &up, Vector3f *out) {
 	// out of the solid and with room: up from just above the feet's height
-	Vector3f p(at.x(), feetY + 0.1f, at.z());
+	const float feetH = feet.dot(up);
+	Vector3f p = at + up * (feetH + 0.1f - at.dot(up));
 	int i = 0;
-	for (; i < 50 && !HasRoom(p); i++) p.y() += 0.05f;
+	for (; i < 50 && !HasRoom(p, up); i++) p += up * 0.05f;
 	if (i == 50) return false;
 	// not on top of an overhang the marble is under: from just below its underside
-	float top = 2.0f - (p.y() - feetY);
+	float top = 2.0f - (p.dot(up) - feetH);
 	if (top > 0.0f) {
-		float c = Trace(p, Vector3f(0, 1, 0), top, nullptr, nullptr, false);
+		float c = Trace(p, up, top, nullptr, nullptr, false);
 		if (c >= 0.0f) top = std::max(0.0f, c - kDroneRoom);
-		p.y() += top;
+		p += up * top;
 	}
-	float d = Trace(p, Vector3f(0, -1, 0), (p.y() - feetY) + 4.0f, nullptr, nullptr, false);
+	float d = Trace(p, -up, (p.dot(up) - feetH) + 4.0f, nullptr, nullptr, false);
 	if (d < 0.0f) return false;
 	// the frame's bottom on the ground, its centre a few centimetres up with room around it
-	Vector3f spawn(p.x(), p.y() - d + 0.01f, p.z());
-	if (!HasRoom(spawn + Vector3f(0, 0.06f, 0))) {
+	Vector3f spawn = p - up * (d - 0.01f);
+	if (!HasRoom(spawn + up * 0.06f, up)) {
 		// a dip too narrow for it, or bumps around: as low above it as there is room, and it settles
 		Vector3f c = p;
-		while (c.y() - 0.02f > spawn.y() + 0.06f && HasRoom(c - Vector3f(0, 0.02f, 0))) c.y() -= 0.02f;
-		spawn = c - Vector3f(0, 0.06f, 0);
+		while ((c - spawn).dot(up) - 0.02f > 0.06f && HasRoom(c - up * 0.02f, up)) c -= up * 0.02f;
+		spawn = c - up * 0.06f;
 	}
 	*out = spawn;
 	return true;
@@ -714,12 +770,12 @@ static bool SpawnAt(const Vector3f &at, float feetY, Vector3f *out) {
 
 static void PlaceSpawn(float pos[3], float rot[4]) {
 	PrepareWorld();
-	Vector3f feet = MarbleFeet(), f = LookForward(), right = f.cross(Vector3f(0, 1, 0)).normalized();
+	Vector3f up = MarbleUp(), feet = MarbleFeet(), f = LookForward(), right = f.cross(up).normalized();
 	float r = sScene->marble_rad * sScale;
 	// a wall in front, at the marble's middle and top
 	float ahead = 2.0f;
 	for (float h : { r, 2.0f * r }) {
-		float d = Trace(feet + Vector3f(0, h, 0), f, ahead + 0.3f, nullptr, nullptr, false);
+		float d = Trace(feet + up * h, f, ahead + 0.3f, nullptr, nullptr, false);
 		if (d >= 0.0f) ahead = std::min(ahead, d - 0.3f);
 	}
 	// not on the marble itself: its radius and the drone's half width from its centre at least
@@ -731,14 +787,14 @@ static void PlaceSpawn(float pos[3], float rot[4]) {
 	Vector3f spawn;
 	bool found = false;
 	for (const Vector3f &t : tries) {
-		if ((found = SpawnAt(feet + t, feet.y(), &spawn))) break;
+		if ((found = SpawnAt(feet + t, feet, up, &spawn))) break;
 	}
 	if (!found) {
 		spawn = feet + f * ahead;
 		Log("spawn: no room around the marble, the drone starts in the air");
 	}
 	Put(pos, spawn);
-	QuatYaw(f, rot);
+	QuatFacing(f, UpAt(spawn), rot);
 }
 
 static void SetMorphRate() {
@@ -752,6 +808,7 @@ static void Deploy() {
 	fpv_drone_desc desc;
 	fpv_drone_desc_defaults(&desc);
 	PlaceSpawn(desc.position, desc.rotation);
+	SetGravity(V(desc.position));
 	Vector3f feet = MarbleFeet();
 	Put(sPilotFeet, feet);
 	Put(desc.pilot_position, feet);
@@ -800,6 +857,7 @@ static void Recall() {
 	ReleaseKeys();
 	if (sDrone) fpv_drone_delete(sDrone);
 	sDrone = nullptr;
+	fpv_world_set_gravity(nullptr);
 	sActive = sHaveFrame = sPilotView = false;
 	sSoundOn = false;
 	sReportedView = -1;
@@ -844,21 +902,21 @@ static void BackToDrone() {
 // marble didn't roll there)
 static bool MoveMarbleHere() {
 	PrepareWorld();
-	Vector3f p = V(sFrame.position), n;
+	Vector3f p = V(sFrame.position), n, up = UpAt(p);
 	int what = 0;
-	float d = Trace(p + Vector3f(0, 0.5f, 0), Vector3f(0, -1, 0), 60.0f, &n, &what, false);
+	float d = Trace(p + up * 0.5f, -up, 60.0f, &n, &what, false);
 	float r = sScene->marble_rad;
 	Vector3f g;
 	if (d >= 0.0f && what == 0) {
-		Vector3f hit = (p + Vector3f(0, 0.5f - d, 0)) / sScale;
-		if (n.y() < 0.2f) n = Vector3f(0, 1, 0);
+		Vector3f hit = (p + up * (0.5f - d)) / sScale;
+		if (n.dot(up) < 0.2f) n = up;
 		g = hit + n * (r * 1.05f);
 	} else {
 		g = p / sScale;
 	}
 	// not inside the fractal: up until there is room for the marble
 	PrepareWorld();
-	for (int i = 0; i < 50 && sFrac.DE(g) < r; i++) g.y() += r * 0.25f;
+	for (int i = 0; i < 50 && sFrac.DE(g) < r; i++) g += up * (r * 0.25f);
 	Log("move the marble here: %.2f %.2f %.2f (game units)", g.x(), g.y(), g.z());
 	Recall();
 	sScene->marble_pos = g;
@@ -892,8 +950,8 @@ static fpv_view CurrentView() {
 
 static void LookAt(fpv_camera &c, const Vector3f &target) {
 	Vector3f f = (target - V(c.position)).normalized();
-	Vector3f r = f.cross(Vector3f(0, 1, 0));
-	if (r.norm() < 1e-4f) r = Vector3f(1, 0, 0);
+	Vector3f r = f.cross(UpAt(target));
+	if (r.norm() < 1e-4f) r = f.unitOrthogonal();
 	r.normalize();
 	Vector3f u = r.cross(f);
 	Put(c.forward, f);
@@ -905,26 +963,28 @@ static void LookAt(fpv_camera &c, const Vector3f &target) {
 // the cutscene: on the marble's side of the blast, up to 9 m back and 3.5 m up (short of the
 // fractal), turning slowly around it
 static void BoomCameraStart() {
-	Vector3f b = V(sBoomPos), m = MarbleFeet();
-	float dx = m.x() - b.x(), dz = m.z() - b.z();
+	Vector3f b = V(sBoomPos), m = MarbleFeet(), up = UpAt(b), ex, ez;
+	Across(up, &ex, &ez);
+	float dx = (m - b).dot(ex), dz = (m - b).dot(ez);
 	sBoomCamYaw = dx * dx + dz * dz > 0.01f ? std::atan2(dx, dz) : 0.0f;
-	Vector3f dir(std::sin(sBoomCamYaw) * 9.0f, 3.5f, std::cos(sBoomCamYaw) * 9.0f);
+	Vector3f dir = ex * (std::sin(sBoomCamYaw) * 9.0f) + up * 3.5f + ez * (std::cos(sBoomCamYaw) * 9.0f);
 	float len = dir.norm();
 	PrepareWorld();
-	float d = Trace(b + Vector3f(0, 0.5f, 0), dir / len, len, nullptr, nullptr, false);
+	float d = Trace(b + up * 0.5f, dir / len, len, nullptr, nullptr, false);
 	sBoomCamReach = d < 0.0f ? 1.0f : std::max(0.25f, (d - 0.4f) / len);
 }
 
 static const fpv_camera *BoomCamera() {
 	static fpv_camera c;
 	float t = sBoomTimer, yaw = sBoomCamYaw + 0.06f * t;
-	Vector3f b = V(sBoomPos);
-	Vector3f p = b + Vector3f(std::sin(yaw) * 9.0f * sBoomCamReach, 0.5f + 3.5f * sBoomCamReach,
-	                          std::cos(yaw) * 9.0f * sBoomCamReach);
+	Vector3f b = V(sBoomPos), up = UpAt(b), ex, ez;
+	Across(up, &ex, &ez);
+	Vector3f p = b + ex * (std::sin(yaw) * 9.0f * sBoomCamReach) + up * (0.5f + 3.5f * sBoomCamReach) +
+	             ez * (std::cos(yaw) * 9.0f * sBoomCamReach);
 	float shake = t < 0.8f ? (0.8f - t) * 0.2f : 0.0f;
 	p += Vector3f(std::cos(t * 47.0f), std::sin(t * 61.0f), 0.0f) * shake;
 	Put(c.position, p);
-	LookAt(c, b + Vector3f(0, 0.6f, 0));
+	LookAt(c, b + up * 0.6f);
 	c.fov_y_degrees = 50.0f;
 	c.near_plane = 0.05f;
 	return &c;
@@ -1030,7 +1090,7 @@ static void Blast(const Vector3f &at) {
 	float dist = d.norm();
 	if (dist < 8.0f) {
 		Vector3f dir = dist > 0.01f ? Vector3f(d / dist) : Vector3f(0, 1, 0);
-		dir = (dir + Vector3f(0, 0.5f, 0)).normalized();
+		dir = (dir + UpAt(at) * 0.5f).normalized();
 		float speed = 6.0f * (1.0f - dist / 8.0f); // m/s
 		sScene->marble_vel += dir * (speed / sScale / 60.0f);
 		Log("kamikaze: the marble %.1f m away thrown at %.1f m/s", dist, speed);
@@ -1396,7 +1456,8 @@ static void TestFly() {
 			// hold about 1.5 m above the ground, cruise forward slowly after 3 s
 			float target = 1.5f;
 			float alt = sFrame.altitude < 0.0f ? target : sFrame.altitude;
-			float thr = -0.45f + 0.6f * (target - alt) - 0.3f * sFrame.velocity[1];
+			float climb = V(sFrame.velocity).dot(UpAt(V(sFrame.position)));
+			float thr = -0.45f + 0.6f * (target - alt) - 0.3f * climb;
 			ch[2] = std::max(-1.0f, std::min(0.6f, thr));
 		}
 		if (t > 3.0f) ch[1] = 0.15f;
@@ -1413,6 +1474,9 @@ static void TestLog() {
 	float clear = sFrac.DE(p / sScale) * sScale; // (inside: a tiny negative whatever the depth)
 	sTestMinClear = std::min(sTestMinClear, clear);
 	if (sTestFrames % 15 == 0) {
+		Vector3f up = UpAt(p), body = QuatRotate(sFrame.rotation, Vector3f(0, 1, 0));
+		Log("  tilt from the local up %.1f deg (up %.2f %.2f %.2f)",
+		    std::acos(std::max(-1.0f, std::min(1.0f, body.dot(up)))) * 57.2958f, up.x(), up.y(), up.z());
 		Log("t=%.2f pos %.2f %.2f %.2f speed %.1f km/h alt %.2f clearance %.3f m (min %.3f) props %.0f %.0f %.0f %.0f %% "
 		    "flags 0x%x impacts %u morph %.1f (rate %.2f) arm '%s'",
 		    sTestTime, p.x(), p.y(), p.z(), sFrame.speed_kmh, sFrame.altitude, clear, sTestMinClear,
@@ -1438,7 +1502,20 @@ static void TestUpdate() {
 		return;
 	}
 	if (sTestStage == 1) {
-		if (Playable() && sTestFrames > 30) {
+		static bool moved;
+		if (!Playable()) sTestFrames = 0;
+		if (Playable() && !moved && sTestRound != 0.0f && sScene->level_copy.planet) {
+			moved = true;
+			sTestFrames = 0;
+			// round the planet: the marble moved that many degrees about Z, a little up, to fall there
+			float a = sTestRound * 3.14159265f / 180.0f;
+			Vector3f m = sScene->marble_pos;
+			m = Vector3f(m.x() * std::cos(a) - m.y() * std::sin(a), m.x() * std::sin(a) + m.y() * std::cos(a), m.z());
+			sScene->marble_pos = m * 1.02f;
+			sScene->marble_vel.setZero();
+			Log("test: the marble moved %.0f degrees round the planet", sTestRound);
+		}
+		if (Playable() && sTestFrames > (sTestRound != 0.0f ? 150 : 30)) {
 			sPressed |= P_TOGGLE;
 			sTestStage = 2;
 			sTestTime = 0.0f;
@@ -1623,6 +1700,7 @@ void Update(float) {
 	PrepareWorld();
 	sTick++;
 	sTime += dt;
+	SetGravity(V(sFrame.position));
 	if (fpv_drone_tick(sDrone, dt, &sFrame) != FPV_OK) return;
 	if (!sHaveFrame) {
 		sWarmup += dt;
@@ -1679,11 +1757,11 @@ void Update(float) {
 		if (sInside >= 15) {
 			float dist;
 			Vector3f dir = ExitFrom(g, 3.0f, &dist);
-			if (dir.squaredNorm() < 0.5f) dir = Vector3f(0, 1, 0);
+			if (dir.squaredNorm() < 0.5f) dir = UpAt(V(sFrame.position));
 			// on out that way to where the frame has room (the nearest way out of a closing gap is
 			// often the gap)
 			Vector3f to = V(sFrame.position) + dir * (dist + kDroneRoom);
-			for (int i = 0; i < 40 && !HasRoom(to); i++) {
+			for (int i = 0; i < 40 && !HasRoom(to, UpAt(to)); i++) {
 				to += dir * 0.05f;
 				dist += 0.05f;
 			}

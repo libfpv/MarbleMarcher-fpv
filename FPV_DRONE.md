@@ -55,6 +55,10 @@ or the free camera). Pausing the game pauses the drone.
   ground under it. That run no longer counts for the level's best time.
 - **Recall.** The drone is recalled when the level ends, restarts or changes,
   or the game goes back to the menu.
+- **Planet levels.** The drone falls towards the planet's centre, as the
+  marble does, wherever it flies round it: angle mode levels it to the
+  planet's surface under it, it launches upright on that surface, and the
+  chase and line-of-sight cameras keep the planet's up.
 - **Sound.** The motors are synthesized and mixed into the game's audio; hits
   use the marble's bounce sounds.
 
@@ -99,8 +103,6 @@ dirty, branch) next to libfpv's, for bug reports.
 - **macOS.** The game needs OpenGL 4.3 compute shaders, and macOS stops at
   OpenGL 4.1, so it builds there but doesn't run (as the README says for the
   game itself).
-- **Planet levels.** The marble falls towards the planet's centre; the drone
-  always falls down.
 - **Render modes.** The drone and its shadow are drawn by the game's ray
   marcher; the "original" render mode, which marches the scene its own way,
   doesn't show the drone.
@@ -149,14 +151,15 @@ player's later changes are kept.
 
 ## Self test
 
-`MM_FPV_TEST=<level name or number>[,chase|los][,sit][,rate=<x>][,secs=<s>]`
-plays the level from the main menu, launches the drone and flies a scripted
-autopilot: it arms, holds 1.5 m above the ground and cruises forward. `sit`
-leaves it on the ground instead, with the fractal moving under it; `rate`
-sets the fractal motion (1 is full speed), `secs` the length of the flight
-(20 s by default). It writes telemetry (clearance to the fractal, crushes,
-impacts) to `fpv_test.log` and screenshots to `fpv_shot*.bmp` in the config
-folder, then quits the game.
+`MM_FPV_TEST=<level name or number>[,chase|los][,sit][,rate=<x>][,secs=<s>][,round=<deg>]`
+plays the level from the main menu, launches the drone and flies a scripted autopilot: it
+arms, holds 1.5 m above the ground and cruises forward. `sit` leaves it on the
+ground instead, with the fractal moving under it; `rate` sets the fractal
+motion (1 is full speed), `secs` the length of the flight (20 s by default),
+`round` (planet levels) first moves the marble that many degrees round the
+planet, so the drone flies on its side. It writes telemetry (clearance to the
+fractal, crushes, impacts) to `fpv_test.log` and screenshots to
+`fpv_shot*.bmp` in the config folder, then quits the game.
 
 ## How it hooks the game
 
@@ -176,6 +179,8 @@ where they only matter to the drone:
   props spinning, broken or gone) to the scene's distance field as a small
   signed distance model, so it is ray marched with the fractal and casts
   shadows; `Scene` passes its pose through new uniforms (`uniforms.glsl`).
+- **Gravity.** On planet levels the drone's gravity points to the planet's
+  centre at the drone, given to libfpv each tick (`fpv_world_set_gravity`).
 - **Fractal motion.** The animation runs on its own clock (`Scene::morph_time`,
   advanced by `morph_rate` each physics frame) instead of the level timer, so
   the drone can slow it down; `FracParamsAt` gives the fractal at any time on
